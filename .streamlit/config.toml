@@ -1,0 +1,17 @@
+[server]
+headless = true
+enableXsrfProtection = true
+enableCORS = true
+# Uploads are read from memory, but keep the ceiling low on a public deploy.
+maxUploadSize = 5
+
+[browser]
+# Do not send usage telemetry from a server handling other people's API keys.
+gatherUsageStats = false
+
+[client]
+# Never surface tracebacks to visitors; they can leak request detail.
+showErrorDetails = "none"
+
+[theme]
+base = "dark"

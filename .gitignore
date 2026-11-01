@@ -1,0 +1,13 @@
+# Never commit API keys -- this app takes them from the user at runtime.
+*key*.txt
+.env
+.streamlit/secrets.toml
+
+# Generated output -- CSVs are served as downloads, never written here
+*.csv
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
