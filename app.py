@@ -17,7 +17,8 @@ from core.services import (
     csv_filename,
     validate,
 )
-from core.vt import DEFAULT_VENDORS, VENDORS
+from core import vt as vt_mod
+from core.vt import DEFAULT_VENDORS, REANALYSE_THRESHOLD, VENDORS, reanalyse
 
 st.set_page_config(page_title="IOC Enrichment Toolkit", page_icon="🛡️", layout="wide")
 
@@ -53,7 +54,6 @@ def sidebar():
         st.caption(PRIVACY)
 
         keys = {}
-
         # for need in service.needs:
         #     keys[need] = st.text_input(
         #         f"{KEY_LABELS[need]} API key",
@@ -74,8 +74,7 @@ def sidebar():
             key="key_abuseip",
             help="Optional: only needed for AbuseIPDB lookups.",
         )
-            
-
+        
         st.divider()
         st.subheader("Options")
 
@@ -141,7 +140,54 @@ def run_lookups(service, iocs, keys, options):
     return columns, rows, error
 
 
-def show_results():
+def reanalyse_panel(result, keys, options):
+    """Detection-count sub-service: rescan IOCs that came back 1/N.
+
+    Pressing "reanalyse" asks VirusTotal for a fresh scan of each qualifying
+    IOC and patches the stored rows in place with the new verdict.
+    """
+    targets = [
+        i for i, r in enumerate(result["rows"])
+        if r.get("Status") == "OK" and r.get("Malicious") == REANALYSE_THRESHOLD
+    ]
+    if not targets:
+        return
+
+    st.markdown(
+        f"**{len(targets)} IOC(s) have a detection count of {REANALYSE_THRESHOLD}.** "
+        "A lone detection is often stale -- request a fresh VirusTotal scan."
+    )
+    no_key = not (keys.get("vt") or "").strip()
+    if no_key:
+        st.caption("Enter your VirusTotal API key in the sidebar to reanalyse.")
+    if not st.button("reanalyse", disabled=no_key):
+        return
+
+    per_ioc = 1 + vt_mod.REANALYSE_MAX_POLLS
+    st.caption(
+        f"Each IOC is rescanned and polled for up to "
+        f"~{vt_mod.REANALYSE_MAX_POLLS * vt_mod.REANALYSE_POLL_SECONDS // 60} min "
+        f"(up to {per_ioc} API calls each). Keep this tab open."
+    )
+    progress = st.progress(0.0, text=f"Reanalysing 0 / {len(targets)}")
+    rows = result["rows"]
+    try:
+        stale = [rows[i] for i in targets]
+        for n, (i, new_row) in enumerate(
+            zip(targets, reanalyse(stale, keys, options)), start=1
+        ):
+            rows[i] = new_row
+            progress.progress(n / len(targets), text=f"Reanalysing {n} / {len(targets)}")
+    except Exception as e:  # noqa: BLE001
+        # Stored, not st.error'd, so it survives the rerun below.
+        result["error"] = (
+            f"Reanalysis stopped: {type(e).__name__}. Completed rows are kept."
+        )
+    progress.empty()
+    st.rerun()
+
+
+def show_results(keys, options):
     """Render the stored result set, its severity filter and the download button.
 
     Results live in session state so that clicking Download -- which triggers a
@@ -187,6 +233,9 @@ def show_results():
         type="primary",
     )
 
+    if result["service"] == "detection":
+        reanalyse_panel(result, keys, options)
+
 
 def main():
     st.title("🛡️ IOC Enrichment Toolkit")
@@ -223,7 +272,7 @@ def main():
             "error": error,
         }
 
-    show_results()
+    show_results(keys, options)
 
     with st.expander("How this handles your API keys"):
         st.markdown(

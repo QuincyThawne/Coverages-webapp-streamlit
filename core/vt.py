@@ -11,6 +11,7 @@ API keys are passed in per call and are never stored, cached or logged.
 import time
 
 import vt
+from vt.utils import make_sync
 
 from .ioc import hash_algo, ioc_type, severity
 from .ratelimit import RateLimiter
@@ -85,7 +86,7 @@ def resolve_hashes(iocs, keys, options):
     Direction does not matter: VT returns all three digests whichever one you
     look up, so this covers MD5->SHA256 and SHA256->MD5 in one pass.
     """
-    limiter = RateLimiter(options.get("rate_per_minute", 20))
+    limiter = RateLimiter(options.get("rate_per_minute", 4))
     with vt.Client(keys["vt"]) as client:
         for ioc in iocs:
             algo = hash_algo(ioc)
@@ -126,7 +127,7 @@ DETECTION_COLUMNS = [
 
 def detection_counts(iocs, keys, options):
     """VT malicious/total for any IOC type (hash, IP, domain, URL)."""
-    limiter = RateLimiter(options.get("rate_per_minute", 25))
+    limiter = RateLimiter(options.get("rate_per_minute", 4))
     with vt.Client(keys["vt"]) as client:
         for ioc in iocs:
             kind = ioc_type(ioc)
@@ -155,6 +156,90 @@ def detection_counts(iocs, keys, options):
             }
 
 
+# --- Service 2a: reanalyse low-detection IOCs -----------------------------
+#
+# A 1/N verdict is often a stale or lone-engine result. VT's /analyse endpoints
+# queue a fresh scan of an IOC it already knows; we then poll the resulting
+# analysis until it completes and report the new malicious/total.
+
+REANALYSE_THRESHOLD = 1          # rows with exactly this many detections qualify
+REANALYSE_POLL_SECONDS = 1      # gap between /analyses/{id} polls
+REANALYSE_MAX_POLLS = 8          # ~2 minutes per IOC before giving up
+
+
+def _post_analyse(client, limiter, ioc, kind):
+    """POST /{collection}/{id}/analyse. Returns (analysis_id, error)."""
+    for attempt in range(2):
+        limiter.wait()
+        try:
+            response = client.post(f"{_object_path(ioc, kind)}/analyse")
+            api_error = make_sync(client.get_error_async(response))
+            if api_error:
+                raise api_error
+            return response.json()["data"]["id"], None
+        except vt.error.APIError as e:
+            if e.code in ("QuotaExceededError", "TooManyRequestsError") and attempt == 0:
+                time.sleep(60)
+                continue
+            if e.code == "NotFoundError":
+                return None, "No Match Found"
+            return None, safe_error(e)
+        except Exception as e:  # network, TLS, malformed response
+            return None, safe_error(e)
+    return None, "Error: QuotaExceededError"
+
+
+def _wait_for_analysis(client, limiter, analysis_id):
+    """Poll /analyses/{id} until completed. Returns (stats, error)."""
+    for _ in range(REANALYSE_MAX_POLLS):
+        time.sleep(REANALYSE_POLL_SECONDS)
+        limiter.wait()
+        try:
+            analysis = client.get_object(f"/analyses/{analysis_id}")
+        except vt.error.APIError as e:
+            if e.code in ("QuotaExceededError", "TooManyRequestsError"):
+                time.sleep(60)
+                continue
+            return None, safe_error(e)
+        except Exception as e:  # noqa: BLE001
+            return None, safe_error(e)
+        if analysis.get("status") == "completed":
+            return analysis.get("stats") or {}, None
+    return None, "Reanalysis queued, not finished -- rerun lookup later"
+
+
+def reanalyse(rows, keys, options):
+    """Rescan each row's IOC via VT /analyse and yield an updated row.
+
+    Takes detection_counts() rows (not bare IOCs) so the previous verdict can
+    be kept in the Status column for comparison.
+    """
+    limiter = RateLimiter(options.get("rate_per_minute", 4))
+    with vt.Client(keys["vt"]) as client:
+        for row in rows:
+            ioc, kind = row["IOC"], row["Type"]
+            previous = str(row.get("Detection (malicious/total)", "")).lstrip("'")
+
+            analysis_id, error = _post_analyse(client, limiter, ioc, kind)
+            stats = None
+            if not error:
+                stats, error = _wait_for_analysis(client, limiter, analysis_id)
+            if error:
+                yield {**row, "Status": f"{error} (was {previous})"}
+                continue
+
+            malicious = stats.get("malicious", 0)
+            total = sum(stats.values())
+            yield {
+                **row,
+                "Detection (malicious/total)": f"'{malicious}/{total}",
+                "Malicious": malicious,
+                "Total": total,
+                "Severity": severity(malicious),
+                "Status": f"Reanalysed (was {previous})",
+            }
+
+
 # --- Service 3: per-vendor endpoint coverage ------------------------------
 
 
@@ -168,7 +253,7 @@ def vendor_columns(vendors):
 def vendor_coverage(iocs, keys, options):
     """Per-vendor verdict and signature name for each hash."""
     vendors = options.get("vendors") or DEFAULT_VENDORS
-    limiter = RateLimiter(options.get("rate_per_minute", 24))
+    limiter = RateLimiter(options.get("rate_per_minute", 4))
 
     with vt.Client(keys["vt"]) as client:
         for ioc in iocs:
