@@ -163,7 +163,7 @@ def detection_counts(iocs, keys, options):
 # analysis until it completes and report the new malicious/total.
 
 REANALYSE_THRESHOLD = 1          # rows with exactly this many detections qualify
-REANALYSE_POLL_SECONDS = 1      # gap between /analyses/{id} polls
+REANALYSE_POLL_SECONDS = 15      # gap between /analyses/{id} polls
 REANALYSE_MAX_POLLS = 8          # ~2 minutes per IOC before giving up
 
 

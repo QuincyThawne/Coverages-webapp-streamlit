@@ -76,13 +76,9 @@ def sidebar():
         )
         
         st.divider()
-        st.subheader("Options")
 
-        paid = st.checkbox(
-            "I have a paid VirusTotal key",
-            help="Removes the 4 lookups/minute pacing used for free keys.",
-        )
-        options = {"rate_per_minute": 0 if paid else 4}
+        
+        options = {"rate_per_minute": 0 if True else 0}
 
         if service_key == "vendor_coverage":
             options["vendors"] = st.multiselect(
