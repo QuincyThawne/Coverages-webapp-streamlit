@@ -53,13 +53,28 @@ def sidebar():
         st.caption(PRIVACY)
 
         keys = {}
-        for need in service.needs:
-            keys[need] = st.text_input(
-                f"{KEY_LABELS[need]} API key",
-                type="password",
-                key=f"key_{need}",
-                help="Your own key. Each lookup counts against your quota.",
-            )
+
+        # for need in service.needs:
+        #     keys[need] = st.text_input(
+        #         f"{KEY_LABELS[need]} API key",
+        #         type="password",
+        #         key=f"key_{need}",
+        #         help="Your own key. Each lookup counts against your quota.",
+        #     )
+
+        keys["vt"] = st.text_input(
+            "VirusTotal API key",
+            type="password",
+            key="key_vt",
+            help="Optional: only needed for VirusTotal lookups.",
+        )
+        keys["abuseip"] = st.text_input(
+            "AbuseIPDB API key",
+            type="password",
+            key="key_abuseip",
+            help="Optional: only needed for AbuseIPDB lookups.",
+        )
+            
 
         st.divider()
         st.subheader("Options")
